@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Psi-LLM Pro | PC Edition</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap');
+        body { margin: 0; background: #0f0f0f; color: #e0e0e0; font-family: 'JetBrains Mono', monospace; height: 100vh; display: flex; flex-direction: column; }
+        #chat-container { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 15px; }
+        .msg { padding: 12px 16px; border-radius: 12px; max-width: 80%; line-height: 1.5; font-size: 14px; animation: fadeIn 0.3s ease; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .user { align-self: flex-end; background: #2a2a2a; color: #fff; border: 1px solid #444; }
+        .bot { align-self: flex-start; background: #1a1a1a; color: #00ff9d; border: 1px solid #00ff9d33; }
+        #input-area { padding: 20px; background: #151515; border-top: 1px solid #333; }
+        #userInput { width: 100%; padding: 15px; background: #1a1a1a; border: 1px solid #333; border-radius: 8px; color: #00ff9d; outline: none; font-family: inherit; }
+        #userInput:focus { border-color: #00ff9d; }
+        #status-bar { padding: 5px 20px; font-size: 10px; color: #666; display: flex; justify-content: space-between; background: #0a0a0a; }
+        .progress-bar { height: 2px; background: #00ff9d; width: 0%; transition: width 0.3s; }
+    </style>
+</head>
+<body>
+
+<div id="status-bar"><span id="status">INITIALIZING...</span><span id="stats">0MB / 0MB</span></div>
+<div id="progress" class="progress-bar"></div>
+<div id="chat-container"></div>
+<div id="input-area"><input type="text" id="userInput" placeholder="Wait for engine..." disabled></div>
+
+<script type="module">
+    import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.1';
+
+    const container = document.getElementById('chat-container');
+    const input = document.getElementById('userInput');
+    const status = document.getElementById('status');
+    const stats = document.getElementById('stats');
+    const progress = document.getElementById('progress');
+
+    function print(role, text) {
+        const div = document.createElement('div');
+        div.className = `msg ${role}`;
+        div.textContent = text;
+        container.appendChild(div);
+        container.scrollTop = container.scrollHeight;
+    }
+
+    // WORKER LOGIC (Optimized for PC)
+    const workerCode = `
+        import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.1';
+        env.allowLocalModels = false;
+        env.useBrowserCache = true;
+
+        let pipe;
+        self.onmessage = async (e) => {
+            const { action, text } = e.data;
+            if (action === 'load') {
+                try {
+                    pipe = await pipeline('text-generation', 'Xenova/TinyLlama-1.1B-Chat-v1.0', {
+                        progress_callback: (p) => self.postMessage({ type: 'log', data: p })
+                    });
+                    self.postMessage({ type: 'ready' });
+                } catch (err) { self.postMessage({ type: 'error', data: err.message }); }
+            } else if (action === 'chat') {
+                const out = await pipe(\`<|system|>\\nYou are a helpful AI assistant.</s>\\n<|user|>\\n\${text}</s>\\n<|assistant|>\\n\`, {
+                    max_new_tokens: 256,
+                    temperature: 0.7,
+                    do_sample: true
+                });
+                const reply = out[0].generated_text.split('<|assistant|>')[1].trim();
+                self.postMessage({ type: 'res', data: reply });
+            }
+        };
+    `;
+
+    const blob = new Blob([workerCode], { type: 'application/javascript' });
+    const worker = new Worker(URL.createObjectURL(blob), { type: 'module' });
+
+    worker.onmessage = (e) => {
+        const { type, data } = e.data;
+        if (type === 'log') {
+            if (data.status === 'progress') {
+                progress.style.width = data.progress + '%';
+                stats.textContent = \`\${Math.round(data.loaded/1024/1024)}MB / \${Math.round(data.total/1024/1024)}MB\`;
+                status.textContent = 'DOWNLOADING MODEL...';
+            }
+        } else if (type === 'ready') {
+            status.textContent = 'ONLINE';
+            input.disabled = false;
+            input.placeholder = 'Type a message...';
+            print('bot', 'System Online. TinyLlama-1.1B loaded on PC resources.');
+        } else if (type === 'res') {
+            print('bot', data);
+            input.disabled = false;
+            status.textContent = 'ONLINE';
+        } else if (type === 'error') {
+            print('bot', 'CRITICAL ERROR: ' + data);
+        }
+    };
+
+    input.onkeydown = (e) => {
+        if (e.key === 'Enter' && input.value.trim()) {
+            const val = input.value;
+            print('user', val);
+            input.value = '';
+            input.disabled = true;
+            status.textContent = 'THINKING...';
+            worker.postMessage({ action: 'chat', text: val });
+        }
+    };
+
+    worker.postMessage({ action: 'load' });
+</script>
+</body>
+</html>
